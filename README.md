@@ -36,13 +36,15 @@ lib/<abi>/libCatRuntime.so    the engine and the player, with every shader the g
 lib/<abi>/libc++_shared.so    the C++ runtime it shares with the physics engines
 lib/<abi>/libCatPhysics*.so   the physics engines
 assets/CatGame.yaml           what the player reads to find the rest
+assets/CatFiles.txt           every asset: the app unpacks them into its own storage on its
+                              first start after an install (the engine reads files)
 assets/Game/                  the project: its .catproj and assets
 assets/Resources/             the engine's fonts, icons... (not its shader sources)
 assets/Physics/               the physics engines' manifests
 ```
 
 The **phone** manifest:
-- requires Vulkan 1.1
+- requires Vulkan 1.3 (the renderer's)
 - runs in landscape, either way up
 - runs on Android 10 (API 29) or newer
 
@@ -86,11 +88,23 @@ For each ABI, it takes the engine from the first of these that exists:
 
 Each holds `CatRuntime/libCatRuntime.so` and `Physics/` (the engines' manifests and libraries).
 
+The engine's `build-android.sh` makes them, with the NDK (it downloads and builds libffi, which
+the NDK hasn't): `./build-android.sh` for both ABIs, or `./build-android.sh arm64-v8a`. CatHub runs
+it when an engine is installed with this platform, after building the platform.
+
+On the device the engine is NativeActivity (`android_native_app_glue`): its window, touch (the
+first finger is the mouse), keys (Back is Escape) and its leaving for the background and coming
+back. The engine's log is in logcat: `adb logcat -s CatEngine`.
+
+The game needs a **Vulkan 1.3** GPU: most phones from 2022 on (Android 13+), and Meta Quest 3.
+An emulator needs the host's GPU (`-gpu host`).
+
 ## Not yet
 
 - **Scripts.** Their classes have to be read on the building computer, not on the device (the
   device has no libdwarf), and they have to be compiled with the NDK. Until then, a project with
-  scripts doesn't build for Android.
+  scripts doesn't build for Android (Build Settings says so).
+- **Multi-touch** for games (touch is the mouse for now), the on-screen keyboard, and gamepads.
 - **Release signing** with a key of your own, and a version code per build.
 - **Build And Run** (installing with `adb` and starting it).
 

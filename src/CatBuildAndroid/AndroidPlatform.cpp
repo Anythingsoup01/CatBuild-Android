@@ -11,6 +11,8 @@
 //   lib/<abi>/libc++_shared.so      the C++ runtime they share with the physics engines
 //   lib/<abi>/libCatPhysics*.so     the physics engines
 //   assets/CatGame.yaml             what the player reads to find everything below
+//   assets/CatFiles.txt             every asset, which the app unpacks into its storage on its
+//                                   first start (the engine reads files; assets aren't)
 //   assets/Game/                    the project: its .catproj and assets
 //   assets/Resources/               the engine's fonts, icons... (not its shader sources)
 //   assets/Physics/                 the physics engines' manifests
@@ -28,6 +30,7 @@
 #include <CatEngine/Build/ShaderPack.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cstdlib>
 
@@ -35,7 +38,7 @@ namespace CatBuildAndroid {
 
 namespace {
 
-constexpr int kMinSdk = 29; // Android 10: Vulkan 1.1 everywhere; Quest 2's oldest OS
+constexpr int kMinSdk = 29; // Android 10: Quest 2's oldest OS (the renderer needs a Vulkan 1.3 GPU besides)
 
 struct TargetSpec {
   const char *Abi;
@@ -103,8 +106,9 @@ std::string Manifest(const CatBuild::Request &request, const std::string &packag
   m += "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n";
   m += "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n";
   m += "    package=\"" + package + "\" android:installLocation=\"auto\">\n";
-  // Vulkan 1.1 (the renderer); a Quest app says it's a VR app, and which headsets.
-  m += "  <uses-feature android:name=\"android.hardware.vulkan.version\" android:version=\"0x401000\" android:required=\"true\"/>\n";
+  // Vulkan 1.3 (the renderer's: dynamic rendering, synchronization2); a Quest app says it's a VR
+  // app, and which headsets.
+  m += "  <uses-feature android:name=\"android.hardware.vulkan.version\" android:version=\"0x403000\" android:required=\"true\"/>\n";
   if (quest) {
     m += "  <uses-feature android:name=\"android.hardware.vr.headtracking\" android:version=\"1\" android:required=\"true\"/>\n";
     m += "  <uses-feature android:name=\"oculus.software.handtracking\" android:required=\"false\"/>\n";
@@ -192,6 +196,14 @@ public:
       t.Architecture = spec.Abi;
       t.Device = spec.Device;
       t.DisplayName = spec.DisplayName;
+      // Vulkan only; scripts can't be built for it yet (see the README).
+      t.Renderers = {"Vulkan"};
+      t.Scripts = false;
+      t.Requirements = {std::string("Android 10 or newer (") + spec.Abi + ")", "A Vulkan 1.3 GPU"};
+      if (std::string(spec.Device) == "Quest")
+        t.Requirements.push_back("Meta Quest 2, Pro, 3 or 3S");
+      else if (std::string(spec.Abi) == "x86_64")
+        t.Requirements.push_back("An emulator with Vulkan 1.3 (the host GPU)");
       if (!tools.Complete()) {
         t.Available = false;
         t.Unavailable = "missing " + tools.Missing;
@@ -344,6 +356,23 @@ public:
       game += "Project: Game/" + request.ProjectFile.filename().string() + "\n";
       game += std::string("Device: ") + (quest ? "Quest" : "Phone") + "\n";
       WriteText(assets / "CatGame.yaml", game);
+      // Every asset, for the app to unpack (its first line: this build, so a new one is unpacked
+      // over the last).
+      {
+        std::vector<std::string> listed;
+        for (const auto &entry : fs::recursive_directory_iterator(assets))
+          if (entry.is_regular_file())
+            listed.push_back(fs::relative(entry.path(), assets).generic_string());
+        std::sort(listed.begin(), listed.end());
+        std::string list = "# " + request.Name + ", built " +
+                           std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
+                                              std::chrono::system_clock::now().time_since_epoch())
+                                              .count()) +
+                           "\n";
+        for (const std::string &file : listed)
+          list += file + "\n";
+        WriteText(assets / "CatFiles.txt", list);
+      }
 
       // ---- The APK ----
       const std::string package = PackageName(request.Name);
