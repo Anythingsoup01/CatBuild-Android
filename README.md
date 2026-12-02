@@ -1,0 +1,115 @@
+# CatBuild-Android
+
+[CatEngine](https://github.com/Anythingsoup01/CatEngine-CPP)'s Android build platform: what
+**File > Build Game > Android** makes a game with. It makes a signed APK for Android phones and
+tablets, or for Meta Quest. It's a shared library the editor loads, like
+[CatBuild-Linux](https://github.com/Anythingsoup01/CatBuild-Linux), and it builds and runs on
+Linux and Windows hosts. It needs no Gradle and no Java code.
+
+## Targets
+
+The editor asks it what it can build for when the Build menu opens:
+
+| Target | ABI | Device |
+|---|---|---|
+| Phones and tablets | `arm64-v8a` | `Phone` |
+| Emulator | `x86_64` | `Phone` |
+| Meta Quest | `arm64-v8a` | `Quest` |
+
+A target is greyed out, with the reason, until this computer has:
+- the Android tools (below)
+- the engine built for that ABI (below)
+
+## What it makes
+
+```
+<Output>/<Name>/<Name>.apk    install it: adb install -r <Name>.apk
+<Output>/<Name>/.build/       what went into it (replaced each build)
+```
+
+Inside the APK:
+
+```
+AndroidManifest.xml           a NativeActivity: no Java, the engine is the app
+lib/<abi>/libCatRuntime.so    the engine and the player, with every shader the game uses
+                              compiled into it (SPIR-V)
+lib/<abi>/libc++_shared.so    the C++ runtime it shares with the physics engines
+lib/<abi>/libCatPhysics*.so   the physics engines
+assets/CatGame.yaml           what the player reads to find the rest
+assets/Game/                  the project: its .catproj and assets
+assets/Resources/             the engine's fonts, icons... (not its shader sources)
+assets/Physics/               the physics engines' manifests
+```
+
+The **phone** manifest:
+- requires Vulkan 1.1
+- runs in landscape, either way up
+- runs on Android 10 (API 29) or newer
+
+The **Quest** manifest adds:
+- the VR launcher category
+- head tracking, required
+- optional hand tracking
+- the supported headsets (Quest 2, Pro, 3, 3S)
+- the OpenXR runtime-broker permissions and queries the OpenXR loader needs
+
+The package name is `com.catengine.<name>`. The APK is signed with Android's debug key,
+`~/.android/debug.keystore`; one is made with the JDK's `keytool` when there's none.
+
+Shaders are handled as in CatBuild-Linux: every shader the game compiles is compiled to SPIR-V.
+The pack is appended to `libCatRuntime.so` after it's stripped. The app installs with its native
+libraries extracted, so the engine reads the pack back from its own file.
+
+## The tools it needs
+
+Found on Linux or Windows:
+
+| Tool | Where it's looked for |
+|---|---|
+| SDK (build-tools, a platform) | `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, `~/Android/Sdk`, `%LOCALAPPDATA%\Android\Sdk` |
+| NDK | `$ANDROID_NDK_HOME`, `$ANDROID_NDK_ROOT`, else the newest in `<SDK>/ndk` |
+| JDK 17+ | `$JAVA_HOME`, else the PATH |
+
+From the SDK it uses the newest build-tools and platform. It runs:
+- `aapt2` to make the APK
+- the JDK's `jar` to add the libraries, uncompressed
+- `zipalign` to align it
+- `apksigner` to sign it
+- the NDK's `llvm-strip` to strip the libraries
+
+## The engine's Android binaries
+
+For each ABI, it takes the engine from the first of these that exists:
+1. `$CATBUILD_ANDROID_RUNTIME/android-<abi>/`
+2. `Runtime/android-<abi>/` beside this library
+3. the engine's Android build, `<CatEngine>/build-android/<abi>/`
+
+Each holds `CatRuntime/libCatRuntime.so` and `Physics/` (the engines' manifests and libraries).
+
+## Not yet
+
+- **Scripts.** Their classes have to be read on the building computer, not on the device (the
+  device has no libdwarf), and they have to be compiled with the NDK. Until then, a project with
+  scripts doesn't build for Android.
+- **Release signing** with a key of your own, and a version code per build.
+- **Build And Run** (installing with `adb` and starting it).
+
+## Building it
+
+CatHub installs it with an engine: tick it when installing a version, or add it on the
+version's page. It's built against that engine into `<engine>/build/BuildPlatforms/Android/bin`,
+with its manifest `Android.catbuild`, and shows in the editor's Build panel while it's flagged
+Visible there.
+
+By hand (working on it):
+
+```sh
+cmake -B build -DCATENGINE_SOURCE_DIR=<CatEngine>/CatEngine/src
+cmake --build build
+```
+
+Then point the editor at it: `CE_BUILD_PLATFORMS_PATH=<here>/build/BuildPlatforms`.
+
+It links shaderc:
+- **Linux:** the `shaderc` package.
+- **Windows:** the Vulkan SDK.
