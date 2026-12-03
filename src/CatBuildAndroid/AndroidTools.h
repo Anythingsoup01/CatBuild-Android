@@ -21,6 +21,7 @@ struct AndroidTools {
   fs::path Jar, Keytool; // the JDK's
   fs::path Strip;        // the NDK's llvm-strip
   fs::path Clang, Nm;    // the NDK's clang++ and llvm-nm (a game's scripts are built with them)
+  fs::path Readelf;      // the NDK's llvm-readelf (which libraries the scripts need)
   fs::path NdkSysrootLib; // <NDK>/toolchains/llvm/prebuilt/<host>/sysroot/usr/lib (libc++_shared.so per triple)
 
   std::string Missing;   // what isn't there, and how to get it ("" when everything is)

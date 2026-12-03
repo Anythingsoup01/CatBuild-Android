@@ -13,6 +13,8 @@
 //   lib/<abi>/libCatScriptCore.so   the script core, and the game's scripts (libCatScripts.so):
 //   lib/<abi>/libCatScripts.so      built by the editor with the NDK's clang (the targets'
 //                                   ScriptToolchain), loaded by name
+//   lib/<abi>/libopenxr_loader.so   what the scripts link besides (packages' libraries: the
+//                                   OpenXR package's loader), from the engine's Android deps
 //   assets/Scripts/                 the scripts' classes (read on the computer that built them:
 //                                   the device can't) and the script core's headers
 //   assets/CatGame.yaml             what the player reads to find everything below
@@ -38,6 +40,7 @@
 #include <chrono>
 #include <cctype>
 #include <cstdlib>
+#include <sstream>
 
 namespace CatBuildAndroid {
 
@@ -61,7 +64,22 @@ struct Runtime {
   fs::path Library;    // libCatRuntime.so: the engine and the player
   fs::path Physics;    // the physics engines' folder (manifests and libraries)
   fs::path ScriptCore; // libCatScriptCore.so (empty: an engine built before scripts ran on Android)
+  fs::path Deps;       // what build-android.sh downloaded and built (deps/openxr: the OpenXR loader)
 };
+
+// Where libraries packages' scripts link are, in an engine's Android build: their headers and
+// libraries (deps/<name>/include, deps/<name>/lib).
+std::vector<fs::path> DepFolders(const fs::path &deps, const char *sub) {
+  std::vector<fs::path> out;
+  std::error_code ec;
+  if (deps.empty() || !fs::is_directory(deps, ec))
+    return out;
+  for (const auto &entry : fs::directory_iterator(deps, ec))
+    if (entry.is_directory() && fs::is_directory(entry.path() / sub, ec))
+      out.push_back(entry.path() / sub);
+  std::sort(out.begin(), out.end());
+  return out;
+}
 
 std::vector<fs::path> RuntimeFolders(const fs::path &engineRoot, const std::string &abi) {
   std::vector<fs::path> places;
@@ -78,7 +96,7 @@ Runtime FindRuntime(const fs::path &engineRoot, const std::string &abi) {
   for (const fs::path &dir : RuntimeFolders(engineRoot, abi))
     if (fs::exists(dir / "CatRuntime/libCatRuntime.so", ec)) {
       const fs::path core = dir / "CatScriptCore/libCatScriptCore.so";
-      return {dir / "CatRuntime/libCatRuntime.so", dir / "Physics", fs::exists(core, ec) ? core : fs::path()};
+      return {dir / "CatRuntime/libCatRuntime.so", dir / "Physics", fs::exists(core, ec) ? core : fs::path(), dir / "deps"};
     }
   return {};
 }
@@ -214,6 +232,10 @@ public:
       tc.Nm = tools.Nm.string();
       tc.CompileFlags = {"--target=" + AbiTriple(spec.Abi) + std::to_string(kMinSdk), "-DANDROID"};
       tc.LinkFlags = {"--target=" + AbiTriple(spec.Abi) + std::to_string(kMinSdk), "-stdlib=libc++"};
+      for (const fs::path &include : DepFolders(runtime.Deps, "include"))
+        tc.CompileFlags.push_back("-I" + include.string());
+      for (const fs::path &lib : DepFolders(runtime.Deps, "lib"))
+        tc.LinkFlags.push_back("-L" + lib.string());
       tc.ScriptCore = runtime.ScriptCore;
       std::error_code ec;
       if (tools.Clang.empty() || !fs::exists(tools.Clang, ec))
@@ -316,6 +338,28 @@ public:
       if (scripts) {
         fs::copy_file(request.ScriptCoreLibrary, libs / "libCatScriptCore.so");
         fs::copy_file(request.ScriptsLibrary, libs / "libCatScripts.so");
+        // And what they link besides the script core and the system (-lopenxr_loader): from
+        // the engine's Android deps.
+        std::string needed;
+        if (Run(tools.Readelf, {"-d", request.ScriptsLibrary.string()}, needed)) {
+          std::istringstream lines(needed);
+          for (std::string line; std::getline(lines, line);) {
+            const size_t open = line.find("(NEEDED)");
+            const size_t lb = line.find('['), rb = line.find(']');
+            if (open == std::string::npos || lb == std::string::npos || rb == std::string::npos)
+              continue;
+            const std::string name = line.substr(lb + 1, rb - lb - 1);
+            if (name == "libCatScriptCore.so" || name == "libc++_shared.so" || fs::exists(libs / name, ec))
+              continue;
+            for (const fs::path &dir : DepFolders(runtime.Deps, "lib"))
+              if (fs::exists(dir / name, ec)) {
+                fs::copy_file(dir / name, libs / name);
+                result.Notes.push_back("Scripts' library " + name + " included");
+                ++files;
+                break;
+              }
+          }
+        }
         fs::create_directories(assets / "Scripts");
         fs::copy_file(request.ScriptLayouts, assets / "Scripts/CatScripts.layouts");
         CopyTree(request.ScriptCoreHeaders, assets / "Scripts/ScriptCore",

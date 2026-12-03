@@ -146,6 +146,7 @@ AndroidTools FindAndroidTools() {
     t.Strip = prebuilt / "bin" / (std::string("llvm-strip") + kExe);
     t.Clang = prebuilt / "bin" / (std::string("clang++") + kExe);
     t.Nm = prebuilt / "bin" / (std::string("llvm-nm") + kExe);
+    t.Readelf = prebuilt / "bin" / (std::string("llvm-readelf") + kExe);
     t.NdkSysrootLib = prebuilt / "sysroot/usr/lib";
   }
 
