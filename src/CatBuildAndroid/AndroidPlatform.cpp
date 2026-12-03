@@ -13,8 +13,8 @@
 //   lib/<abi>/libCatScriptCore.so   the script core, and the game's scripts (libCatScripts.so):
 //   lib/<abi>/libCatScripts.so      built by the editor with the NDK's clang (the targets'
 //                                   ScriptToolchain), loaded by name
-//   lib/<abi>/libopenxr_loader.so   what the scripts link besides (packages' libraries: the
-//                                   OpenXR package's loader), from the engine's Android deps
+//   lib/<abi>/libopenxr_loader.so   what the engine (its XR) and the scripts link besides, from
+//                                   the engine's Android deps
 //   assets/Scripts/                 the scripts' classes (read on the computer that built them:
 //                                   the device can't) and the script core's headers
 //   assets/CatGame.yaml             what the player reads to find everything below
@@ -334,32 +334,36 @@ public:
         return fail("the NDK has no libc++_shared.so for " + abi + " (" + cxx.string() + ")");
       fs::copy_file(cxx, libs / "libc++_shared.so");
       ++files;
+      // What a library links besides the system and what's copied here (the engine's XR, or a
+      // package's scripts: libopenxr_loader.so): from the engine's Android deps.
+      auto includeNeeded = [&](const fs::path &library, const std::string &whose) {
+        std::string needed;
+        if (!Run(tools.Readelf, {"-d", library.string()}, needed))
+          return;
+        std::istringstream lines(needed);
+        for (std::string line; std::getline(lines, line);) {
+          const size_t open = line.find("(NEEDED)");
+          const size_t lb = line.find('['), rb = line.find(']');
+          if (open == std::string::npos || lb == std::string::npos || rb == std::string::npos)
+            continue;
+          const std::string name = line.substr(lb + 1, rb - lb - 1);
+          if (name == "libCatScriptCore.so" || name == "libc++_shared.so" || fs::exists(libs / name, ec))
+            continue;
+          for (const fs::path &dir : DepFolders(runtime.Deps, "lib"))
+            if (fs::exists(dir / name, ec)) {
+              fs::copy_file(dir / name, libs / name);
+              result.Notes.push_back(whose + " library " + name + " included");
+              ++files;
+              break;
+            }
+        }
+      };
+      includeNeeded(runtime.Library, "The engine's");
       // The scripts and the script core they link to (by its name, libCatScriptCore.so).
       if (scripts) {
         fs::copy_file(request.ScriptCoreLibrary, libs / "libCatScriptCore.so");
         fs::copy_file(request.ScriptsLibrary, libs / "libCatScripts.so");
-        // And what they link besides the script core and the system (-lopenxr_loader): from
-        // the engine's Android deps.
-        std::string needed;
-        if (Run(tools.Readelf, {"-d", request.ScriptsLibrary.string()}, needed)) {
-          std::istringstream lines(needed);
-          for (std::string line; std::getline(lines, line);) {
-            const size_t open = line.find("(NEEDED)");
-            const size_t lb = line.find('['), rb = line.find(']');
-            if (open == std::string::npos || lb == std::string::npos || rb == std::string::npos)
-              continue;
-            const std::string name = line.substr(lb + 1, rb - lb - 1);
-            if (name == "libCatScriptCore.so" || name == "libc++_shared.so" || fs::exists(libs / name, ec))
-              continue;
-            for (const fs::path &dir : DepFolders(runtime.Deps, "lib"))
-              if (fs::exists(dir / name, ec)) {
-                fs::copy_file(dir / name, libs / name);
-                result.Notes.push_back("Scripts' library " + name + " included");
-                ++files;
-                break;
-              }
-          }
-        }
+        includeNeeded(request.ScriptsLibrary, "Scripts'");
         fs::create_directories(assets / "Scripts");
         fs::copy_file(request.ScriptLayouts, assets / "Scripts/CatScripts.layouts");
         CopyTree(request.ScriptCoreHeaders, assets / "Scripts/ScriptCore",
