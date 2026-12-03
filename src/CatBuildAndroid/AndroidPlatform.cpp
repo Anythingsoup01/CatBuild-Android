@@ -10,6 +10,11 @@
 //                                   compiled into it (SPIR-V)
 //   lib/<abi>/libc++_shared.so      the C++ runtime they share with the physics engines
 //   lib/<abi>/libCatPhysics*.so     the physics engines
+//   lib/<abi>/libCatScriptCore.so   the script core, and the game's scripts (libCatScripts.so):
+//   lib/<abi>/libCatScripts.so      built by the editor with the NDK's clang (the targets'
+//                                   ScriptToolchain), loaded by name
+//   assets/Scripts/                 the scripts' classes (read on the computer that built them:
+//                                   the device can't) and the script core's headers
 //   assets/CatGame.yaml             what the player reads to find everything below
 //   assets/CatFiles.txt             every asset, which the app unpacks into its storage on its
 //                                   first start (the engine reads files; assets aren't)
@@ -53,8 +58,9 @@ const std::vector<TargetSpec> kTargets = {
 
 // The engine's Android binaries for an ABI.
 struct Runtime {
-  fs::path Library;  // libCatRuntime.so: the engine and the player
-  fs::path Physics;  // the physics engines' folder (manifests and libraries)
+  fs::path Library;    // libCatRuntime.so: the engine and the player
+  fs::path Physics;    // the physics engines' folder (manifests and libraries)
+  fs::path ScriptCore; // libCatScriptCore.so (empty: an engine built before scripts ran on Android)
 };
 
 std::vector<fs::path> RuntimeFolders(const fs::path &engineRoot, const std::string &abi) {
@@ -70,8 +76,10 @@ std::vector<fs::path> RuntimeFolders(const fs::path &engineRoot, const std::stri
 Runtime FindRuntime(const fs::path &engineRoot, const std::string &abi) {
   std::error_code ec;
   for (const fs::path &dir : RuntimeFolders(engineRoot, abi))
-    if (fs::exists(dir / "CatRuntime/libCatRuntime.so", ec))
-      return {dir / "CatRuntime/libCatRuntime.so", dir / "Physics"};
+    if (fs::exists(dir / "CatRuntime/libCatRuntime.so", ec)) {
+      const fs::path core = dir / "CatScriptCore/libCatScriptCore.so";
+      return {dir / "CatRuntime/libCatRuntime.so", dir / "Physics", fs::exists(core, ec) ? core : fs::path()};
+    }
   return {};
 }
 
@@ -196,9 +204,22 @@ public:
       t.Architecture = spec.Abi;
       t.Device = spec.Device;
       t.DisplayName = spec.DisplayName;
-      // Vulkan only; scripts can't be built for it yet (see the README).
+      // Vulkan only. Scripts are built by the editor with the NDK's clang, against the engine's
+      // Android script core.
       t.Renderers = {"Vulkan"};
-      t.Scripts = false;
+      t.Scripts = true;
+      const Runtime runtime = FindRuntime(host.EngineRoot, spec.Abi);
+      CatBuild::ScriptToolchain &tc = t.Toolchain;
+      tc.Compiler = tools.Clang.string();
+      tc.Nm = tools.Nm.string();
+      tc.CompileFlags = {"--target=" + AbiTriple(spec.Abi) + std::to_string(kMinSdk), "-DANDROID"};
+      tc.LinkFlags = {"--target=" + AbiTriple(spec.Abi) + std::to_string(kMinSdk), "-stdlib=libc++"};
+      tc.ScriptCore = runtime.ScriptCore;
+      std::error_code ec;
+      if (tools.Clang.empty() || !fs::exists(tools.Clang, ec))
+        tc.Missing = "the Android NDK's clang++";
+      else if (!runtime.Library.empty() && runtime.ScriptCore.empty())
+        tc.Missing = "the engine's Android build has no script core: build it again (build-android.sh)";
       t.Requirements = {std::string("Android 10 or newer (") + spec.Abi + ")", "A Vulkan 1.3 GPU"};
       if (std::string(spec.Device) == "Quest")
         t.Requirements.push_back("Meta Quest 2, Pro, 3 or 3S");
@@ -229,6 +250,7 @@ public:
         request.Step(what);
     };
     const std::string abi = request.Architecture.empty() ? kTargets.front().Abi : request.Architecture;
+    std::error_code ec0;
     const bool quest = request.Device == "Quest";
 
     // ---- What goes in: everything must be there before anything is written ----
@@ -238,9 +260,12 @@ public:
     const Runtime runtime = FindRuntime(request.EngineRoot, abi);
     if (runtime.Library.empty())
       return fail("the engine isn't built for Android " + abi + " (see CatBuild-Android's README)");
-    if (!request.ScriptsLibrary.empty())
-      return fail("Android builds can't include scripts yet: their classes have to be read on this computer, "
-                  "which comes next (this project has " + std::to_string(request.ScriptSources.size()) + " scripts)");
+    // Scripts: the editor built them for this ABI (the target's ScriptToolchain), and read their classes.
+    const bool scripts = !request.ScriptsLibrary.empty();
+    if (scripts && request.ScriptLayouts.empty())
+      return fail("the scripts weren't built for Android (this engine's editor is too old for this build platform)");
+    if (scripts && (request.ScriptCoreLibrary.empty() || !fs::exists(request.ScriptCoreLibrary, ec0)))
+      return fail("the engine's Android build has no script core: build it again (build-android.sh)");
     std::string error;
     const fs::path keystore = DebugKeystore(tools, error);
     if (keystore.empty())
@@ -287,9 +312,24 @@ public:
         return fail("the NDK has no libc++_shared.so for " + abi + " (" + cxx.string() + ")");
       fs::copy_file(cxx, libs / "libc++_shared.so");
       ++files;
+      // The scripts and the script core they link to (by its name, libCatScriptCore.so).
+      if (scripts) {
+        fs::copy_file(request.ScriptCoreLibrary, libs / "libCatScriptCore.so");
+        fs::copy_file(request.ScriptsLibrary, libs / "libCatScripts.so");
+        fs::create_directories(assets / "Scripts");
+        fs::copy_file(request.ScriptLayouts, assets / "Scripts/CatScripts.layouts");
+        CopyTree(request.ScriptCoreHeaders, assets / "Scripts/ScriptCore",
+                 [](const fs::path &rel, bool dir) { return !dir && rel.extension() != ".h" && rel.extension() != ".hpp"; },
+                 files);
+        files += 3;
+      }
       // The physics engines: their libraries as lib*.so (the only names Android installs), their
       // manifests in the assets, naming them.
       std::vector<fs::path> stripped = {engine};
+      if (scripts) {
+        stripped.push_back(libs / "libCatScriptCore.so");
+        stripped.push_back(libs / "libCatScripts.so");
+      }
       if (fs::exists(runtime.Physics, ec)) {
         fs::create_directories(assets / "Physics");
         for (const auto &entry : fs::directory_iterator(runtime.Physics)) {
@@ -355,6 +395,13 @@ public:
       game += "Name: \"" + request.Title + "\"\n";
       game += "Project: Game/" + request.ProjectFile.filename().string() + "\n";
       game += std::string("Device: ") + (quest ? "Quest" : "Phone") + "\n";
+      if (scripts) {
+        // (the libraries by name: the system loads them from the APK's lib/<abi>/)
+        game += "Scripts: libCatScripts.so\n";
+        game += "ScriptCore: libCatScriptCore.so\n";
+        game += "ScriptCoreHeaders: Scripts/ScriptCore\n";
+        game += "ScriptLayouts: Scripts/CatScripts.layouts\n";
+      }
       WriteText(assets / "CatGame.yaml", game);
       // Every asset, for the app to unpack (its first line: this build, so a new one is unpacked
       // over the last).

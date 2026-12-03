@@ -99,11 +99,20 @@ back. The engine's log is in logcat: `adb logcat -s CatEngine`.
 The game needs a **Vulkan 1.3** GPU: most phones from 2022 on (Android 13+), and Meta Quest 3.
 An emulator needs the host's GPU (`-gpu host`).
 
+## Scripts
+
+The editor builds a project's scripts for Android itself, with the NDK's clang, against the
+engine's Android script core (`build-android/<abi>/CatScriptCore/libCatScriptCore.so`, which
+`build-android.sh` builds). Their errors show in the editor's Console like any script error.
+The objects are kept in `<project>/.capy-targets/Android-<abi>`, so only changed scripts compile
+again.
+
+The device can't read a library's classes (it has no libdwarf), so the editor reads them when it
+builds the scripts, into a layouts file. In the APK the scripts are `lib/<abi>/libCatScripts.so`
+beside `libCatScriptCore.so`, and the layouts are in `assets/Scripts/`.
+
 ## Not yet
 
-- **Scripts.** Their classes have to be read on the building computer, not on the device (the
-  device has no libdwarf), and they have to be compiled with the NDK. Until then, a project with
-  scripts doesn't build for Android (Build Settings says so).
 - **Multi-touch** for games (touch is the mouse for now), the on-screen keyboard, and gamepads.
 - **Release signing** with a key of your own, and a version code per build.
 - **Build And Run** (installing with `adb` and starting it).

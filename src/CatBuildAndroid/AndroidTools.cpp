@@ -144,6 +144,8 @@ AndroidTools FindAndroidTools() {
   else {
     const fs::path prebuilt = Newest(t.Ndk / "toolchains/llvm/prebuilt", [](const fs::path &) { return true; });
     t.Strip = prebuilt / "bin" / (std::string("llvm-strip") + kExe);
+    t.Clang = prebuilt / "bin" / (std::string("clang++") + kExe);
+    t.Nm = prebuilt / "bin" / (std::string("llvm-nm") + kExe);
     t.NdkSysrootLib = prebuilt / "sysroot/usr/lib";
   }
 
